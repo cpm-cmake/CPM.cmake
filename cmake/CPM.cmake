@@ -539,70 +539,168 @@ function(cpm_check_git_working_dir_is_clean repoPath gitTag isClean)
 
 endfunction()
 
-# Add PATCH_COMMAND to CPM_ARGS_UNPARSED_ARGUMENTS. This method consumes a list of files in ARGN
-# then generates a `PATCH_COMMAND` appropriate for `ExternalProject_Add()`. This command is appended
-# to the parent scope's `CPM_ARGS_UNPARSED_ARGUMENTS`.
-function(cpm_add_patches)
-  # Return if no patch files are supplied.
-  if(NOT ARGN)
+function(cpm_patch_fingerprint path output)
+  if(IS_DIRECTORY "${path}")
+    set(checksum "directory")
+  elseif(EXISTS "${path}")
+    file(SHA256 "${path}" checksum)
+  else()
+    set(checksum "missing")
+  endif()
+  set(${output}
+      "${checksum}"
+      PARENT_SCOPE
+  )
+endfunction()
+
+function(cpm_patch_snapshot source_dir output)
+  string(REGEX REPLACE "([][?*])" "[\\1]" source_pattern "${source_dir}")
+  file(
+    GLOB_RECURSE paths
+    RELATIVE "${source_dir}"
+    "${source_pattern}/*"
+  )
+  list(FILTER paths EXCLUDE REGEX "^\\.(git|cpm_patches)(/|$)")
+  set(snapshot "")
+  foreach(path IN LISTS paths)
+    cpm_patch_fingerprint("${source_dir}/${path}" checksum)
+    list(APPEND snapshot "${checksum}:${path}")
+  endforeach()
+  set(${output}
+      "${snapshot}"
+      PARENT_SCOPE
+  )
+endfunction()
+
+function(cpm_resolve_patches files_var hashes_var)
+  set(files "")
+  set(hashes "")
+  foreach(patch_file IN LISTS ARGN)
+    get_filename_component(patch_file "${patch_file}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+    if(NOT EXISTS "${patch_file}" OR IS_DIRECTORY "${patch_file}")
+      message(FATAL_ERROR "Couldn't find patch file: '${patch_file}'")
+    endif()
+    file(SHA1 "${patch_file}" checksum)
+    list(APPEND files "${patch_file}")
+    list(APPEND hashes "${checksum}")
+  endforeach()
+  set(${files_var}
+      "${files}"
+      PARENT_SCOPE
+  )
+  set(${hashes_var}
+      "${hashes}"
+      PARENT_SCOPE
+  )
+endfunction()
+
+function(cpm_apply_patches source_dir patch_files patch_hashes)
+  if(NOT IS_DIRECTORY "${source_dir}")
+    message(FATAL_ERROR "Cannot apply PATCHES: no dependency source directory '${source_dir}'")
+  endif()
+
+  # Put state next to the files it describes, not in a particular configure's build directory.
+  set(state_dir "${source_dir}/.cpm_patches")
+  set(state_file "${state_dir}/state")
+  file(LOCK "${state_dir}/lock" GUARD FUNCTION)
+  set(applied_hashes "")
+  set(tracked_paths "")
+  if(EXISTS "${state_file}")
+    file(STRINGS "${state_file}" entries ENCODING UTF-8)
+    if(NOT entries MATCHES "^patches=([0-9a-f]+(,[0-9a-f]+)*)(;|$)")
+      message(FATAL_ERROR "Invalid patch state: ${state_file}")
+    endif()
+    string(REPLACE "," ";" applied_hashes "${CMAKE_MATCH_1}")
+    list(REMOVE_AT entries 0)
+    foreach(entry IN LISTS entries)
+      if(NOT entry MATCHES "^([0-9a-f]+|missing|directory):(.+)$")
+        message(FATAL_ERROR "Invalid patch state: ${state_file}")
+      endif()
+      set(expected "${CMAKE_MATCH_1}")
+      set(path "${CMAKE_MATCH_2}")
+      cpm_patch_fingerprint("${source_dir}/${path}" current)
+      if(NOT current STREQUAL expected)
+        message(
+          FATAL_ERROR
+            "Patched file '${path}' has changed. Restore it or use a fresh source directory."
+        )
+      endif()
+      list(APPEND tracked_paths "${path}")
+    endforeach()
+  endif()
+
+  list(LENGTH applied_hashes applied_count)
+  list(LENGTH patch_hashes patch_count)
+  list(SUBLIST patch_hashes 0 ${applied_count} expected_hashes)
+  if(NOT applied_hashes STREQUAL expected_hashes)
+    message(FATAL_ERROR "Patch list changed for '${source_dir}'. Use a fresh source directory.")
+  endif()
+  if(applied_count EQUAL patch_count)
     return()
   endif()
 
-  # Find the patch program.
-  find_program(PATCH_EXECUTABLE patch)
+  set(patch_hints "")
   if(CMAKE_HOST_WIN32 AND NOT PATCH_EXECUTABLE)
-    # The Windows git executable is distributed with patch.exe. Find the path to the executable, if
-    # it exists, then search `../usr/bin` and `../../usr/bin` for patch.exe.
     find_package(Git QUIET)
     if(GIT_EXECUTABLE)
-      get_filename_component(extra_search_path ${GIT_EXECUTABLE} DIRECTORY)
-      get_filename_component(extra_search_path_1up ${extra_search_path} DIRECTORY)
-      get_filename_component(extra_search_path_2up ${extra_search_path_1up} DIRECTORY)
-      find_program(
-        PATCH_EXECUTABLE patch HINTS "${extra_search_path_1up}/usr/bin"
-                                     "${extra_search_path_2up}/usr/bin"
-      )
+      # Git for Windows includes patch.exe with its Unix utilities.
+      get_filename_component(git_dir "${GIT_EXECUTABLE}" DIRECTORY)
+      set(patch_hints "${git_dir}/../usr/bin" "${git_dir}/../../usr/bin")
     endif()
   endif()
+  find_program(PATCH_EXECUTABLE patch HINTS ${patch_hints})
   if(NOT PATCH_EXECUTABLE)
     message(FATAL_ERROR "Couldn't find `patch` executable to use with PATCHES keyword.")
   endif()
 
-  # Create a temporary
-  set(temp_list ${CPM_ARGS_UNPARSED_ARGUMENTS})
-
-  # Ensure each file exists (or error out) and add it to the list.
-  set(first_item True)
-  foreach(PATCH_FILE ${ARGN})
-    # Make sure the patch file exists, if we can't find it, try again in the current directory.
-    if(NOT EXISTS "${PATCH_FILE}")
-      if(NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/${PATCH_FILE}")
-        message(FATAL_ERROR "Couldn't find patch file: '${PATCH_FILE}'")
+  cpm_patch_snapshot("${source_dir}" before)
+  math(EXPR last_patch "${patch_count} - 1")
+  foreach(index RANGE ${applied_count} ${last_patch})
+    list(GET patch_files ${index} patch_file)
+    list(GET patch_hashes ${index} checksum)
+    file(SHA1 "${patch_file}" current)
+    if(NOT current STREQUAL checksum)
+      message(FATAL_ERROR "Patch file '${patch_file}' changed during configure. Run CMake again.")
+    endif()
+    # A failed hunk must not leave the source between two recorded patch states.
+    foreach(check --dry-run "")
+      execute_process(
+        COMMAND "${PATCH_EXECUTABLE}" -f -p1 --no-backup-if-mismatch ${check} -r
+                "${state_dir}/rejects"
+        WORKING_DIRECTORY "${source_dir}"
+        INPUT_FILE "${patch_file}"
+        RESULT_VARIABLE result
+        OUTPUT_VARIABLE output
+        ERROR_VARIABLE output
+      )
+      if(NOT result STREQUAL "0")
+        message(
+          FATAL_ERROR "Failed to apply patch '${patch_file}' (exit code ${result}):\n${output}"
+        )
       endif()
-      set(PATCH_FILE "${CMAKE_CURRENT_LIST_DIR}/${PATCH_FILE}")
-    endif()
+    endforeach()
 
-    # Convert to absolute path for use with patch file command.
-    get_filename_component(PATCH_FILE "${PATCH_FILE}" ABSOLUTE)
+    cpm_patch_snapshot("${source_dir}" after)
+    set(added "${after}")
+    list(REMOVE_ITEM added ${before})
+    list(REMOVE_ITEM before ${after})
+    foreach(entry IN LISTS added before)
+      string(REGEX REPLACE "^[^:]+:" "" path "${entry}")
+      list(APPEND tracked_paths "${path}")
+    endforeach()
+    list(REMOVE_DUPLICATES tracked_paths)
+    set(before "${after}")
 
-    # The first patch entry must be preceded by "PATCH_COMMAND" while the following items are
-    # preceded by "&&".
-    if(first_item)
-      set(first_item False)
-      list(APPEND temp_list "PATCH_COMMAND")
-    else()
-      list(APPEND temp_list "&&")
-    endif()
-    # Add the patch command to the list
-    list(APPEND temp_list "${PATCH_EXECUTABLE}" "-p1" "<" "${PATCH_FILE}")
+    list(APPEND applied_hashes "${checksum}")
+    string(JOIN "," header ${applied_hashes})
+    set(state "patches=${header}\n")
+    foreach(path IN LISTS tracked_paths)
+      cpm_patch_fingerprint("${source_dir}/${path}" current)
+      string(APPEND state "${current}:${path}\n")
+    endforeach()
+    file(WRITE "${state_file}.tmp" "${state}")
+    file(RENAME "${state_file}.tmp" "${state_file}")
   endforeach()
-
-  # Move temp out into parent scope.
-  set(CPM_ARGS_UNPARSED_ARGUMENTS
-      ${temp_list}
-      PARENT_SCOPE
-  )
-
 endfunction()
 
 # method to overwrite internal FetchContent properties, to allow using CPM.cmake to overload
@@ -853,7 +951,8 @@ function(CPMAddPackage)
     set(CPM_FETCHCONTENT_BASE_DIR ${CMAKE_BINARY_DIR}/_deps)
   endif()
 
-  cpm_add_patches(${CPM_ARGS_PATCHES})
+  cpm_resolve_patches(patch_files patch_hashes ${CPM_ARGS_PATCHES})
+  set(cache_lock "")
 
   if(DEFINED CPM_ARGS_DOWNLOAD_COMMAND)
     list(APPEND CPM_ARGS_UNPARSED_ARGUMENTS DOWNLOAD_COMMAND ${CPM_ARGS_DOWNLOAD_COMMAND})
@@ -868,56 +967,51 @@ function(CPMAddPackage)
     else()
       set(source_directory ${CPM_ARGS_SOURCE_DIR})
     endif()
-    if(NOT EXISTS ${source_directory})
+    if(NOT EXISTS "${source_directory}")
       string(TOLOWER ${CPM_ARGS_NAME} lower_case_name)
       # remove timestamps so CMake will re-download the dependency
       file(REMOVE_RECURSE "${CPM_FETCHCONTENT_BASE_DIR}/${lower_case_name}-subbuild")
     endif()
   elseif(CPM_SOURCE_CACHE AND NOT CPM_ARGS_NO_CACHE)
     string(TOLOWER ${CPM_ARGS_NAME} lower_case_name)
-    set(origin_parameters ${CPM_ARGS_UNPARSED_ARGUMENTS})
-    list(SORT origin_parameters)
     if(CPM_ARGS_CUSTOM_CACHE_KEY)
       # Application set a custom unique directory name
       set(download_directory ${CPM_SOURCE_CACHE}/${lower_case_name}/${CPM_ARGS_CUSTOM_CACHE_KEY})
-    elseif(CPM_USE_NAMED_CACHE_DIRECTORIES)
-      string(SHA1 origin_hash "${origin_parameters};NEW_CACHE_STRUCTURE_TAG")
-      cpm_get_shortest_hash(
-        "${CPM_SOURCE_CACHE}/${lower_case_name}" # source cache directory
-        "${origin_hash}" # Input hash
-        origin_hash # Computed hash
-      )
-      set(download_directory ${CPM_SOURCE_CACHE}/${lower_case_name}/${origin_hash}/${CPM_ARGS_NAME})
     else()
+      set(origin_parameters ${CPM_ARGS_UNPARSED_ARGUMENTS})
+      if(patch_files)
+        string(SHA1 patch_hash "${patch_hashes}")
+        list(APPEND origin_parameters "${patch_hash}")
+      endif()
+      list(SORT origin_parameters)
+      set(cache_suffix "")
+      if(CPM_USE_NAMED_CACHE_DIRECTORIES)
+        string(APPEND origin_parameters ";NEW_CACHE_STRUCTURE_TAG")
+        set(cache_suffix "/${CPM_ARGS_NAME}")
+      endif()
       string(SHA1 origin_hash "${origin_parameters}")
-      cpm_get_shortest_hash(
-        "${CPM_SOURCE_CACHE}/${lower_case_name}" # source cache directory
-        "${origin_hash}" # Input hash
-        origin_hash # Computed hash
-      )
-      set(download_directory ${CPM_SOURCE_CACHE}/${lower_case_name}/${origin_hash})
+      cpm_get_shortest_hash("${CPM_SOURCE_CACHE}/${lower_case_name}" "${origin_hash}" origin_hash)
+      set(download_directory "${CPM_SOURCE_CACHE}/${lower_case_name}/${origin_hash}${cache_suffix}")
     endif()
     # Expand `download_directory` relative path. This is important because EXISTS doesn't work for
     # relative paths.
     get_filename_component(download_directory ${download_directory} ABSOLUTE)
     list(APPEND CPM_ARGS_UNPARSED_ARGUMENTS SOURCE_DIR ${download_directory})
 
-    if(CPM_SOURCE_CACHE)
-      file(LOCK ${download_directory}/../cmake.lock)
-    endif()
+    set(cache_lock "${download_directory}/../cmake.lock")
+    file(LOCK "${cache_lock}")
 
     if(EXISTS ${download_directory})
-      if(CPM_SOURCE_CACHE)
-        file(LOCK ${download_directory}/../cmake.lock RELEASE)
-      endif()
-
       cpm_store_fetch_properties(
         ${CPM_ARGS_NAME} "${download_directory}"
         "${CPM_FETCHCONTENT_BASE_DIR}/${lower_case_name}-build"
       )
       cpm_get_fetch_properties("${CPM_ARGS_NAME}")
 
-      if(DEFINED CPM_ARGS_GIT_TAG AND NOT (PATCH_COMMAND IN_LIST CPM_ARGS_UNPARSED_ARGUMENTS))
+      if(DEFINED CPM_ARGS_GIT_TAG
+         AND NOT patch_files
+         AND NOT (PATCH_COMMAND IN_LIST CPM_ARGS_UNPARSED_ARGUMENTS)
+      )
         # warn if cache has been changed since checkout
         cpm_check_git_working_dir_is_clean(${download_directory} ${CPM_ARGS_GIT_TAG} IS_CLEAN)
         if(NOT ${IS_CLEAN})
@@ -927,23 +1021,10 @@ function(CPMAddPackage)
         endif()
       endif()
 
-      cpm_add_subdirectory(
-        "${CPM_ARGS_NAME}"
-        "${DOWNLOAD_ONLY}"
-        "${${CPM_ARGS_NAME}_SOURCE_DIR}/${CPM_ARGS_SOURCE_SUBDIR}"
-        "${${CPM_ARGS_NAME}_BINARY_DIR}"
-        "${CPM_ARGS_EXCLUDE_FROM_ALL}"
-        "${CPM_ARGS_SYSTEM}"
-        "${CPM_ARGS_OPTIONS}"
-      )
       set(PACKAGE_INFO "${PACKAGE_INFO} at ${download_directory}")
 
       # As the source dir is already cached/populated, we override the call to FetchContent.
       set(CPM_SKIP_FETCH TRUE)
-      cpm_override_fetchcontent(
-        "${lower_case_name}" SOURCE_DIR "${${CPM_ARGS_NAME}_SOURCE_DIR}/${CPM_ARGS_SOURCE_SUBDIR}"
-        BINARY_DIR "${${CPM_ARGS_NAME}_BINARY_DIR}"
-      )
 
     else()
       # Enable shallow clone when GIT_TAG is not a commit hash. Our guess may not be accurate, but
@@ -979,14 +1060,13 @@ function(CPMAddPackage)
     STATUS "${CPM_INDENT} Adding package ${CPM_ARGS_NAME}@${CPM_ARGS_VERSION} (${PACKAGE_INFO})"
   )
 
+  set(populated FALSE)
   if(NOT CPM_SKIP_FETCH)
-    # CMake 3.28 added EXCLUDE, SYSTEM (3.25), and SOURCE_SUBDIR (3.18) to FetchContent_Declare.
-    # Calling FetchContent_MakeAvailable will then internally forward these options to
-    # add_subdirectory. Up until these changes, we had to call FetchContent_Populate and
-    # add_subdirectory separately, which is no longer necessary and has been deprecated as of 3.30.
-    # A Bug in CMake prevents us to use the non-deprecated functions until 3.30.3.
     set(fetchContentDeclareExtraArgs "")
-    if(${CMAKE_VERSION} VERSION_GREATER_EQUAL "3.30.3")
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.30.3" AND patch_files)
+      # A missing SOURCE_SUBDIR lets MakeAvailable populate without configuring the dependency.
+      list(APPEND fetchContentDeclareExtraArgs SOURCE_SUBDIR ".cpm_patches/skip-add-subdirectory")
+    elseif(CMAKE_VERSION VERSION_GREATER_EQUAL "3.30.3")
       if(${CPM_ARGS_EXCLUDE_FROM_ALL})
         list(APPEND fetchContentDeclareExtraArgs EXCLUDE_FROM_ALL)
       endif()
@@ -996,7 +1076,6 @@ function(CPMAddPackage)
       if(DEFINED CPM_ARGS_SOURCE_SUBDIR)
         list(APPEND fetchContentDeclareExtraArgs SOURCE_SUBDIR ${CPM_ARGS_SOURCE_SUBDIR})
       endif()
-      # For CMake version <3.28 OPTIONS are parsed in cpm_add_subdirectory
       if(CPM_ARGS_OPTIONS AND NOT DOWNLOAD_ONLY)
         foreach(OPTION ${CPM_ARGS_OPTIONS})
           cpm_parse_option("${OPTION}")
@@ -1008,21 +1087,38 @@ function(CPMAddPackage)
       "${CPM_ARGS_NAME}" ${fetchContentDeclareExtraArgs} "${CPM_ARGS_UNPARSED_ARGUMENTS}"
     )
 
-    cpm_fetch_package("${CPM_ARGS_NAME}" ${DOWNLOAD_ONLY} populated ${CPM_ARGS_UNPARSED_ARGUMENTS})
-    if(CPM_SOURCE_CACHE AND download_directory)
-      file(LOCK ${download_directory}/../cmake.lock RELEASE)
-    endif()
-    if(${populated} AND ${CMAKE_VERSION} VERSION_LESS "3.30.3")
-      cpm_add_subdirectory(
-        "${CPM_ARGS_NAME}"
-        "${DOWNLOAD_ONLY}"
-        "${${CPM_ARGS_NAME}_SOURCE_DIR}/${CPM_ARGS_SOURCE_SUBDIR}"
-        "${${CPM_ARGS_NAME}_BINARY_DIR}"
-        "${CPM_ARGS_EXCLUDE_FROM_ALL}"
-        "${CPM_ARGS_SYSTEM}"
-        "${CPM_ARGS_OPTIONS}"
-      )
-    endif()
+    cpm_fetch_package(
+      "${CPM_ARGS_NAME}" ${DOWNLOAD_ONLY} "${patch_files}" populated ${CPM_ARGS_UNPARSED_ARGUMENTS}
+    )
+  endif()
+
+  if(patch_files
+     AND NOT CPM_DRY_RUN
+     AND (CPM_SKIP_FETCH OR populated)
+  )
+    cpm_apply_patches("${${CPM_ARGS_NAME}_SOURCE_DIR}" "${patch_files}" "${patch_hashes}")
+  endif()
+  if(cache_lock)
+    file(LOCK "${cache_lock}" RELEASE)
+  endif()
+
+  if(CPM_SKIP_FETCH OR (populated AND (patch_files OR CMAKE_VERSION VERSION_LESS "3.30.3")))
+    cpm_add_subdirectory(
+      "${CPM_ARGS_NAME}"
+      "${DOWNLOAD_ONLY}"
+      "${${CPM_ARGS_NAME}_SOURCE_DIR}/${CPM_ARGS_SOURCE_SUBDIR}"
+      "${${CPM_ARGS_NAME}_BINARY_DIR}"
+      "${CPM_ARGS_EXCLUDE_FROM_ALL}"
+      "${CPM_ARGS_SYSTEM}"
+      "${CPM_ARGS_OPTIONS}"
+    )
+  endif()
+  if(CPM_SKIP_FETCH)
+    cpm_override_fetchcontent(
+      "${lower_case_name}" SOURCE_DIR "${${CPM_ARGS_NAME}_SOURCE_DIR}/${CPM_ARGS_SOURCE_SUBDIR}"
+      BINARY_DIR "${${CPM_ARGS_NAME}_BINARY_DIR}"
+    )
+  else()
     cpm_get_fetch_properties("${CPM_ARGS_NAME}")
   endif()
 
@@ -1199,7 +1295,7 @@ endfunction()
 
 # downloads a previously declared package via FetchContent and exports the variables
 # `${PACKAGE}_SOURCE_DIR` and `${PACKAGE}_BINARY_DIR` to the parent scope
-function(cpm_fetch_package PACKAGE DOWNLOAD_ONLY populated)
+function(cpm_fetch_package PACKAGE DOWNLOAD_ONLY PATCHES populated)
   set(${populated}
       FALSE
       PARENT_SCOPE
@@ -1215,7 +1311,7 @@ function(cpm_fetch_package PACKAGE DOWNLOAD_ONLY populated)
 
   if(NOT ${lower_case_name}_POPULATED)
     if(${CMAKE_VERSION} VERSION_GREATER_EQUAL "3.30.3")
-      if(DOWNLOAD_ONLY)
+      if(DOWNLOAD_ONLY AND NOT PATCHES)
         # MakeAvailable will call add_subdirectory internally which is not what we want when
         # DOWNLOAD_ONLY is set. Populate will only download the dependency without adding it to the
         # build
