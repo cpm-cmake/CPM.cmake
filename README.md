@@ -74,7 +74,7 @@ Afterwards, any targets defined in the dependency can be used directly.
 CPMAddPackage(
   NAME          # The unique name of the dependency (should be the exported target's name)
   VERSION       # The minimum version of the dependency (optional, defaults to 0)
-  PATCHES       # Patch files to be applied sequentially using patch and PATCH_OPTIONS (optional)
+  PATCHES       # Patch files to be applied sequentially using patch (optional)
   OPTIONS       # Configuration options passed to the dependency (optional)
   DOWNLOAD_ONLY # If set to YES, the project is downloaded, but not configured (optional, default NO)
   [...]         # Origin parameters forwarded to FetchContent_Declare, see below
@@ -86,8 +86,13 @@ If `GIT_TAG` hasn't been explicitly specified it defaults to `v(VERSION)`, a com
 On the other hand, if `VERSION` hasn't been explicitly specified, CPM can automatically identify the version from the git tag in some common cases.
 `GIT_TAG` can also be set to a specific commit or a branch name such as `master`, however this isn't recommended, as such packages will only be updated when the cache is cleared.
 
-`PATCHES` takes a list of patch files to apply sequentially. For a basic example, see [Highway](examples/highway/CMakeLists.txt).
-We recommend that if you use `PATCHES`, you also set `CPM_SOURCE_CACHE`. See [issue 577](https://github.com/cpm-cmake/CPM.cmake/issues/577).
+`PATCHES` checks and applies patch files in order with `patch -p1` before configuring the dependency.
+Use separate entries for dependent patches. Relative paths are resolved from the CMake file that calls `CPMAddPackage`.
+Declare patched dependencies through CPM first, since FetchContent keeps the first declaration for each name.
+See [Highway](examples/highway/CMakeLists.txt) for an example.
+
+CPM records successful patches in the source directory. On reuse, it skips them if the applied patches still match the start of the requested list and the patched files are unchanged.
+Otherwise, restore the previous patch list and patched files or use a fresh source directory.
 
 If an additional optional parameter `EXCLUDE_FROM_ALL` is set to a truthy value, then any targets defined inside the dependency won't be built by default. See the [CMake docs](https://cmake.org/cmake/help/latest/prop_tgt/EXCLUDE_FROM_ALL.html) for details.
 
@@ -286,6 +291,10 @@ To create or update the package lock file, build the `cpm-update-package-lock` t
 cmake -Bbuild
 cmake --build build --target cpm-update-package-lock
 ```
+
+Regenerate the lock to make patch paths portable across checkouts.
+Patches inside their declaring source tree are recorded relative to that tree.
+If a locked patch belongs to a dependency, fetch that dependency before requesting the patched package.
 
 See the [wiki](https://github.com/cpm-cmake/CPM.cmake/wiki/Package-lock) for more info.
 
