@@ -572,11 +572,59 @@ function(cpm_patch_snapshot source_dir output)
   )
 endfunction()
 
+function(cpm_patch_source_root owner output)
+  set(root "")
+  if("${owner}" STREQUAL "")
+    set(root "${CMAKE_SOURCE_DIR}")
+  elseif(CPM_PATCH_FETCHING_${owner})
+    # MakeAvailable configures the owner before CPM can record its source directory.
+    FetchContent_GetProperties("${owner}" SOURCE_DIR root)
+  elseif(owner IN_LIST CPM_PACKAGES)
+    set(root "${CPM_PACKAGE_${owner}_SOURCE_DIR}")
+  endif()
+  if(NOT IS_DIRECTORY "${root}")
+    message(FATAL_ERROR "Patch paths from '${owner}' require that package to be fetched first.")
+  endif()
+  set(${output}
+      "${root}"
+      PARENT_SCOPE
+  )
+endfunction()
+
+function(cpm_lock_patch_paths output)
+  cpm_patch_source_root("${CPM_PATCH_OWNER}" root)
+  if("${CPM_PATCH_OWNER}" STREQUAL "")
+    set(anchor "@CMAKE_SOURCE_DIR@")
+  else()
+    set(anchor "@CPM_PACKAGE_${CPM_PATCH_OWNER}_SOURCE_DIR@")
+  endif()
+  set(paths "")
+  foreach(path IN LISTS ARGN)
+    if(NOT path MATCHES "^@(CMAKE|CPM_PACKAGE_[^@]+)_SOURCE_DIR@/")
+      get_filename_component(path "${path}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+      file(RELATIVE_PATH relative "${root}" "${path}")
+      if(NOT relative MATCHES "^\\.\\.(/|$)" AND NOT IS_ABSOLUTE "${relative}")
+        set(path "${anchor}/${relative}")
+      endif()
+    endif()
+    list(APPEND paths "${path}")
+  endforeach()
+  set(${output}
+      "${paths}"
+      PARENT_SCOPE
+  )
+endfunction()
+
 function(cpm_resolve_patches files_var hashes_var)
   set(files "")
   set(hashes "")
   foreach(patch_file IN LISTS ARGN)
-    get_filename_component(patch_file "${patch_file}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+    set(base_dir "${CMAKE_CURRENT_LIST_DIR}")
+    if(patch_file MATCHES "^@(CMAKE|CPM_PACKAGE_([^@]+))_SOURCE_DIR@/(.+)$")
+      set(patch_file "${CMAKE_MATCH_3}")
+      cpm_patch_source_root("${CMAKE_MATCH_2}" base_dir)
+    endif()
+    get_filename_component(patch_file "${patch_file}" ABSOLUTE BASE_DIR "${base_dir}")
     if(NOT EXISTS "${patch_file}" OR IS_DIRECTORY "${patch_file}")
       message(FATAL_ERROR "Couldn't find patch file: '${patch_file}'")
     endif()
@@ -1060,6 +1108,8 @@ function(CPMAddPackage)
     STATUS "${CPM_INDENT} Adding package ${CPM_ARGS_NAME}@${CPM_ARGS_VERSION} (${PACKAGE_INFO})"
   )
 
+  set(CPM_PATCH_OWNER "${CPM_ARGS_NAME}")
+  set(CPM_PATCH_OWNER_SUBDIR "${CPM_ARGS_SOURCE_SUBDIR}")
   set(populated FALSE)
   if(NOT CPM_SKIP_FETCH)
     set(fetchContentDeclareExtraArgs "")
@@ -1157,11 +1207,23 @@ endmacro()
 
 # declares a package, so that any call to CPMAddPackage for the package name will use these
 # arguments instead. Previous declarations will not be overridden.
-macro(CPMDeclarePackage Name)
+function(CPMDeclarePackage Name)
   if(NOT DEFINED "CPM_DECLARATION_${Name}")
-    set("CPM_DECLARATION_${Name}" "${ARGN}")
+    set(declaration "${ARGN}")
+    if(NOT "${CPM_PATCH_OWNER}" STREQUAL "")
+      # Bind a standalone lock to the owner that loaded it, not to the package that uses it.
+      set(anchor "@CPM_PACKAGE_${CPM_PATCH_OWNER}_SOURCE_DIR@")
+      if(NOT "${CPM_PATCH_OWNER_SUBDIR}" STREQUAL "")
+        string(APPEND anchor "/${CPM_PATCH_OWNER_SUBDIR}")
+      endif()
+      string(REPLACE ";@CMAKE_SOURCE_DIR@/" ";${anchor}/" declaration "${declaration}")
+    endif()
+    set("CPM_DECLARATION_${Name}"
+        "${declaration}"
+        PARENT_SCOPE
+    )
   endif()
-endmacro()
+endfunction()
 
 function(cpm_add_to_package_lock Name)
   if(NOT CPM_DONT_CREATE_PACKAGE_LOCK)
@@ -1323,6 +1385,7 @@ function(cpm_fetch_package PACKAGE DOWNLOAD_ONLY PATCHES populated)
           ${ARGN}
         )
       else()
+        set(CPM_PATCH_FETCHING_${PACKAGE} TRUE)
         FetchContent_MakeAvailable(${PACKAGE})
       endif()
     else()
@@ -1413,6 +1476,16 @@ function(cpm_is_git_tag_commit_hash GIT_TAG RESULT)
   endif()
 endfunction()
 
+function(cpm_quote_lock_argument argument output)
+  string(REPLACE "\\" "\\\\" argument "${argument}")
+  string(REPLACE "\"" "\\\"" argument "${argument}")
+  string(REPLACE "$" "\\$" argument "${argument}")
+  set(${output}
+      "\"${argument}\""
+      PARENT_SCOPE
+  )
+endfunction()
+
 function(cpm_prettify_package_arguments OUT_VAR IS_IN_COMMENT)
   set(oneValueArgs
       NAME
@@ -1432,8 +1505,11 @@ function(cpm_prettify_package_arguments OUT_VAR IS_IN_COMMENT)
       EXCLUDE_FROM_ALL
       SOURCE_SUBDIR
   )
-  set(multiValueArgs URL OPTIONS DOWNLOAD_COMMAND)
+  set(multiValueArgs URL OPTIONS DOWNLOAD_COMMAND PATCHES)
   cmake_parse_arguments(CPM_ARGS "" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+  if(CPM_ARGS_PATCHES AND NOT IS_IN_COMMENT)
+    cpm_lock_patch_paths(CPM_ARGS_PATCHES ${CPM_ARGS_PATCHES})
+  endif()
 
   foreach(oneArgName ${oneValueArgs})
     if(DEFINED CPM_ARGS_${oneArgName})
@@ -1448,6 +1524,22 @@ function(cpm_prettify_package_arguments OUT_VAR IS_IN_COMMENT)
       string(APPEND PRETTY_OUT_VAR "  ${oneArgName} ${CPM_ARGS_${oneArgName}}\n")
     endif()
   endforeach()
+
+  # Put forwarded arguments before lists so they aren't consumed as list values on replay.
+  if(NOT "${CPM_ARGS_UNPARSED_ARGUMENTS}" STREQUAL "")
+    if(${IS_IN_COMMENT})
+      string(APPEND PRETTY_OUT_VAR "#")
+    endif()
+    string(APPEND PRETTY_OUT_VAR " ")
+    foreach(CPM_ARGS_UNPARSED_ARGUMENT ${CPM_ARGS_UNPARSED_ARGUMENTS})
+      if(NOT IS_IN_COMMENT AND NOT CPM_ARGS_UNPARSED_ARGUMENT MATCHES "^[-a-zA-Z0-9_./:+@%=]+$")
+        cpm_quote_lock_argument("${CPM_ARGS_UNPARSED_ARGUMENT}" CPM_ARGS_UNPARSED_ARGUMENT)
+      endif()
+      string(APPEND PRETTY_OUT_VAR " ${CPM_ARGS_UNPARSED_ARGUMENT}")
+    endforeach()
+    string(APPEND PRETTY_OUT_VAR "\n")
+  endif()
+
   foreach(multiArgName ${multiValueArgs})
     if(DEFINED CPM_ARGS_${multiArgName})
       if(${IS_IN_COMMENT})
@@ -1458,21 +1550,11 @@ function(cpm_prettify_package_arguments OUT_VAR IS_IN_COMMENT)
         if(${IS_IN_COMMENT})
           string(APPEND PRETTY_OUT_VAR "#")
         endif()
-        string(APPEND PRETTY_OUT_VAR "    \"${singleOption}\"\n")
+        cpm_quote_lock_argument("${singleOption}" quoted)
+        string(APPEND PRETTY_OUT_VAR "    ${quoted}\n")
       endforeach()
     endif()
   endforeach()
-
-  if(NOT "${CPM_ARGS_UNPARSED_ARGUMENTS}" STREQUAL "")
-    if(${IS_IN_COMMENT})
-      string(APPEND PRETTY_OUT_VAR "#")
-    endif()
-    string(APPEND PRETTY_OUT_VAR " ")
-    foreach(CPM_ARGS_UNPARSED_ARGUMENT ${CPM_ARGS_UNPARSED_ARGUMENTS})
-      string(APPEND PRETTY_OUT_VAR " ${CPM_ARGS_UNPARSED_ARGUMENT}")
-    endforeach()
-    string(APPEND PRETTY_OUT_VAR "\n")
-  endif()
 
   set(${OUT_VAR}
       ${PRETTY_OUT_VAR}

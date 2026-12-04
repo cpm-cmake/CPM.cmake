@@ -105,10 +105,7 @@ class Patches < IntegrationTest
 
   # Two build directories can share identical patches without sharing their filenames.
   def test_shared_cache_uses_patch_content_instead_of_build_or_patch_paths
-    archive = File.join(@project.src_dir, 'dependency.zip')
-    _, error, status = Open3.capture3('cmake', '-E', 'tar', 'cf', archive, '--format=zip',
-                                     'CMakeLists.txt', 'input.txt', chdir: @source)
-    assert status.success?, error
+    archive = archive_source(@source, 'dependency.zip')
     ENV['CPM_SOURCE_CACHE'] = File.join(@project.src_dir, 'cache')
     args = %(URL "#{archive}")
     write_project args
@@ -131,6 +128,59 @@ class Patches < IntegrationTest
     write_project args, patches: ['copy.diff', 'first patch.diff']
     use_another_build 'reordered'
     assert_patch_failure(/Failed to apply patch/)
+  end
+
+  # A root lock must locate patches in a dependency's new source tree, not the old build.
+  def test_lock_patch_relocation
+    dep_archive = archive_source(@source, 'dependency.zip')
+    wrapper = make_project name: 'wrapper'
+    cmake_dir = File.join(wrapper.src_dir, 'cmake')
+    FileUtils.mkdir_p cmake_dir
+    FileUtils.cp File.join(@project.src_dir, 'first patch.diff'), cmake_dir
+    FileUtils.cp File.join(@project.src_dir, 'second.diff'), File.join(cmake_dir, '${literal}.diff')
+    wrapper.create_file 'CMakeLists.txt', <<~CMAKE
+      cmake_minimum_required(VERSION 3.14...3.31)
+      project(WrapperProject NONE)
+      include("%{cpm_path}")
+      if(NOT EXISTS "${CMAKE_SOURCE_DIR}/package-lock.cmake")
+        CPMUsePackageLock(wrapper-lock.cmake)
+      endif()
+      if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/wrapper-lock.cmake")
+        CPMGetPackage(dep)
+      else()
+        CPMAddPackage(
+          NAME dep VERSION 1 UPDATE_DISCONNECTED TRUE
+          URL "#{dep_archive}" PATCHES "cmake/first patch.diff" [=[cmake/${literal}.diff]=]
+        )
+      endif()
+    CMAKE
+    assert_success wrapper.configure
+    assert_success wrapper.build('--target cpm-update-package-lock')
+
+    wrapper_root = File.join(@project.src_dir, 'wrapper')
+    FileUtils.mkdir wrapper_root
+    FileUtils.mv wrapper.src_dir, File.join(wrapper_root, 'project')
+    File.write File.join(wrapper_root, 'README'), "Wrapper fixture\n"
+    wrapper_archive = archive_source(wrapper_root, 'wrapper.zip')
+    @project.create_file 'CMakeLists.txt', <<~CMAKE
+      cmake_minimum_required(VERSION 3.14...3.31)
+      project(PatchLock NONE)
+      include("%{cpm_path}")
+      CPMUsePackageLock(package-lock.cmake)
+      CPMAddPackage(NAME LockOwner VERSION 1 URL "#{wrapper_archive}" SOURCE_SUBDIR project)
+    CMAKE
+    assert_success @project.configure
+    assert_success @project.build('--target cpm-update-package-lock')
+
+    replay = make_project name: 'replay'
+    %w[CMakeLists.txt package-lock.cmake].each do |file|
+      FileUtils.cp File.join(@project.src_dir, file), replay.src_dir
+    end
+    FileUtils.mv @project.bin_dir, "#{@project.bin_dir}-old"
+
+    ENV['CPM_SOURCE_CACHE'] = File.join(replay.src_dir, 'cache')
+    2.times { assert_success replay.configure }
+    assert_equal "patched\nmiddle\nlast\n", contents(replay.read_cache.packages.fetch('dep').src_dir)
   end
 
   # A later hunk fails after an earlier hunk in the same patch could apply.
@@ -197,6 +247,14 @@ class Patches < IntegrationTest
   end
 
   private
+
+  def archive_source(source, name)
+    archive = File.join(@project.src_dir, name)
+    _, error, status = Open3.capture3('cmake', '-E', 'tar', 'cf', archive, '--format=zip',
+                                     '.', chdir: source)
+    assert status.success?, error
+    archive
+  end
 
   def local_download_command
     %(DOWNLOAD_COMMAND "${CMAKE_COMMAND}" -E copy_directory "#{@source}" "<SOURCE_DIR>")

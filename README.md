@@ -292,6 +292,10 @@ cmake -Bbuild
 cmake --build build --target cpm-update-package-lock
 ```
 
+Regenerate the lock to make patch paths portable across checkouts.
+Patches inside their declaring source tree are recorded relative to that tree.
+If a locked patch belongs to a dependency, fetch that dependency before requesting the patched package.
+
 See the [wiki](https://github.com/cpm-cmake/CPM.cmake/wiki/Package-lock) for more info.
 
 ## Private repositories and CI
