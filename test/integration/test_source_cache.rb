@@ -22,10 +22,10 @@ class SourceCache < IntegrationTest
     #          \ fibonacci - Format
     assert_equal 4, @cache.packages.size
 
-    check_package_cache 'testpack-fibadder', '1.0.0', '6a17d24c95c44a169ff8ba173f52876a2ba3d137'
-    check_package_cache 'testpack-adder', '1.0.0', '1a4c153849d8e0cf9a3a245e5f6ab6e4722d8995'
-    check_package_cache 'testpack-fibonacci', '2.0', '332c789cb09b8c2f92342dfb874c82bec643daf6'
-    check_package_cache 'Format.cmake', '1.0', 'c5897bd28c5032d45f7f669c8fb470790d2ae156'
+    check_package_cache 'testpack-fibadder', '1.0.0', '09f7842b011cbec1a3f0fd96148e2bf03379a674'
+    check_package_cache 'testpack-adder', '1.0.0', 'c94f79e9e90a1901b1add49bb735ffa4c6012d12'
+    check_package_cache 'testpack-fibonacci', '2.0', 'b784884bb38f1ddcf656d78f4236e32fb7fe1273'
+    check_package_cache 'Format.cmake', '1.0', 'b495581d96366ad13200a0154bc9d9c7d877aded'
 
     ###################################
     # add one package with a newer version
@@ -38,10 +38,10 @@ class SourceCache < IntegrationTest
     @cache = prj.read_cache
     assert_equal 4, @cache.packages.size
 
-    check_package_cache 'testpack-fibadder', '1.0.0', '6a17d24c95c44a169ff8ba173f52876a2ba3d137'
-    check_package_cache 'testpack-adder', '1.0.1', '84eb33c1b8db880083cefc2adf4dc3f04778cd44'
-    check_package_cache 'testpack-fibonacci', '2.0', '332c789cb09b8c2f92342dfb874c82bec643daf6'
-    check_package_cache 'Format.cmake', '1.0', 'c5897bd28c5032d45f7f669c8fb470790d2ae156'
+    check_package_cache 'testpack-fibadder', '1.0.0', '09f7842b011cbec1a3f0fd96148e2bf03379a674'
+    check_package_cache 'testpack-adder', '1.0.1', '83f320550c4b3bc86393c4cd211aab0fc182d8b5'
+    check_package_cache 'testpack-fibonacci', '2.0', 'b784884bb38f1ddcf656d78f4236e32fb7fe1273'
+    check_package_cache 'Format.cmake', '1.0', 'b495581d96366ad13200a0154bc9d9c7d877aded'
   end
 
   def test_second_project
@@ -55,10 +55,10 @@ class SourceCache < IntegrationTest
     #          \ fibonacci - Format
     assert_equal 4, @cache.packages.size
 
-    check_package_cache 'testpack-fibadder', '1.1.0', '603d79d88d7230cc749460a0f476df862aa70ead'
-    check_package_cache 'testpack-adder', '1.0.1', '84eb33c1b8db880083cefc2adf4dc3f04778cd44'
-    check_package_cache 'testpack-fibonacci', '2.0', '332c789cb09b8c2f92342dfb874c82bec643daf6'
-    check_package_cache 'Format.cmake', '1.0', 'c5897bd28c5032d45f7f669c8fb470790d2ae156'
+    check_package_cache 'testpack-fibadder', '1.1.0', '4c1781123cb28fa1a020fe82ac4ac760380b9843'
+    check_package_cache 'testpack-adder', '1.0.1', '83f320550c4b3bc86393c4cd211aab0fc182d8b5'
+    check_package_cache 'testpack-fibonacci', '2.0', 'b784884bb38f1ddcf656d78f4236e32fb7fe1273'
+    check_package_cache 'Format.cmake', '1.0', 'b495581d96366ad13200a0154bc9d9c7d877aded'
   end
 
   def test_cache_dir_contents
@@ -87,5 +87,8 @@ class SourceCache < IntegrationTest
     hash_file = "#{package.src_dir}.hash"
     assert File.exist?(hash_file), "Hash file #{hash_file} should exist"
     assert_equal dir_sha1, File.read(hash_file), "Hash file should contain the full original hash"
+
+    # A completed download is marked as such
+    assert File.exist?("#{package.src_dir}.download"), "Download marker for #{name} should exist"
   end
 end
