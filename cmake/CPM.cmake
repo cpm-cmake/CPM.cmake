@@ -877,6 +877,10 @@ function(CPMAddPackage)
     string(TOLOWER ${CPM_ARGS_NAME} lower_case_name)
     set(origin_parameters ${CPM_ARGS_UNPARSED_ARGUMENTS})
     list(SORT origin_parameters)
+    # Caches written by this version are complete only with a .download marker. A new key keeps them
+    # apart from directories written by older versions, which have no marker and would otherwise be
+    # deleted and downloaded again.
+    list(APPEND origin_parameters "DOWNLOAD_MARKER")
     if(CPM_ARGS_CUSTOM_CACHE_KEY)
       # Application set a custom unique directory name
       set(download_directory ${CPM_SOURCE_CACHE}/${lower_case_name}/${CPM_ARGS_CUSTOM_CACHE_KEY})
@@ -904,6 +908,14 @@ function(CPMAddPackage)
 
     if(CPM_SOURCE_CACHE)
       file(LOCK ${download_directory}/../cmake.lock)
+      # A directory without its marker was left by a download that failed or was interrupted.
+      if(EXISTS ${download_directory} AND NOT EXISTS ${download_directory}.download)
+        message(
+          WARNING
+            "${CPM_INDENT} Cache for ${CPM_ARGS_NAME} (${download_directory}) is incomplete, downloading it again"
+        )
+        file(REMOVE_RECURSE ${download_directory})
+      endif()
     endif()
 
     if(EXISTS ${download_directory})
@@ -1010,6 +1022,10 @@ function(CPMAddPackage)
 
     cpm_fetch_package("${CPM_ARGS_NAME}" ${DOWNLOAD_ONLY} populated ${CPM_ARGS_UNPARSED_ARGUMENTS})
     if(CPM_SOURCE_CACHE AND download_directory)
+      # Mark the download complete while still holding the lock.
+      if(${populated})
+        file(TOUCH ${download_directory}.download)
+      endif()
       file(LOCK ${download_directory}/../cmake.lock RELEASE)
     endif()
     if(${populated} AND ${CMAKE_VERSION} VERSION_LESS "3.30.3")
