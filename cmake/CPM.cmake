@@ -192,7 +192,7 @@ include(FetchContent)
 
 # Try to infer package name from git repository uri (path or url)
 function(cpm_package_name_from_git_uri URI RESULT)
-  if("${URI}" MATCHES [[([^/:]+)/?.git/?$]])
+  if(URI MATCHES [[([^/:]+)/?\.git/?$]])
     set(${RESULT}
         ${CMAKE_MATCH_1}
         PARENT_SCOPE
@@ -259,12 +259,12 @@ endfunction()
 # Try to infer package name and version from a url
 function(cpm_package_name_and_ver_from_url url outName outVer)
   if(url MATCHES
-     [[[/\?]([a-zA-Z0-9_\.-]+)\.(tar|tar\.gz|tar\.bz2|tar\.xz|tar\.zst|zip|ZIP)([/?]|$)]]
+     [[[/\?]([a-zA-Z0-9_.-]+)\.(tar|tar\.gz|tar\.bz2|tar\.xz|tar\.zst|zip|ZIP)([/?]|$)]]
   )
     # We matched an archive
     set(filename "${CMAKE_MATCH_1}")
 
-    if(filename MATCHES [[([a-zA-Z0-9_\.-]+)[_-]v?(([0-9]+\.)*[0-9]+[a-zA-Z0-9]*)]])
+    if(filename MATCHES [[([a-zA-Z0-9_.-]+)[_-]v?(([0-9]+\.)*[0-9]+[a-zA-Z0-9]*)]])
       # We matched <name>-<version> (ie foo-1.2.3)
       set(${outName}
           "${CMAKE_MATCH_1}"
@@ -430,7 +430,7 @@ function(cpm_parse_add_package_single_arg arg outArgs)
       set(packageType "git")
       # A CPM-specific scheme was not found. Looks like this is a generic URL so try to determine
       # type
-    elseif(arg MATCHES [[.git/?(@|#|$)]])
+    elseif(arg MATCHES [[\.git/?(@|#|$)]])
       set(out "GIT_REPOSITORY;${arg}")
       set(packageType "git")
     else()
@@ -443,7 +443,7 @@ function(cpm_parse_add_package_single_arg arg outArgs)
       # done by multi-arg
     endif()
   else()
-    if(arg MATCHES [[.git/?(@|#|$)]])
+    if(arg MATCHES [[\.git/?(@|#|$)]])
       set(out "GIT_REPOSITORY;${arg}")
       set(packageType "git")
     else()
