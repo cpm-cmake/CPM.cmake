@@ -8,17 +8,17 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git/")
     OUTPUT_VARIABLE DESCRIBE_NAME COMMAND_ERROR_IS_FATAL ANY
   )
   string(STRIP ${DESCRIBE_NAME} DESCRIBE_NAME)
-  string(REGEX MATCH "v[0-9]*.[0-9]*.[0-9]*\-0\-[a-zA-Z0-9]*" DESCRIBE_NAME ${DESCRIBE_NAME})
+  string(REGEX MATCH [[v[0-9]*.[0-9]*.[0-9]*-0-[a-zA-Z0-9]*]] DESCRIBE_NAME ${DESCRIBE_NAME})
   if(DESCRIBE_NAME STREQUAL "")
     set(CPM_DEVELOPMENT "-development-version")
   endif()
 else()
   file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/.git_archival.txt" DESCRIBE_NAME
-       REGEX "^describe-name:.*"
+       REGEX [[^describe-name:.*]]
   )
 endif()
 
-string(REGEX MATCH "([0-9\\.]+)" EXTRACTED_CPM_VERSION "${DESCRIBE_NAME}")
+string(REGEX MATCH [[([0-9\.]+)]] EXTRACTED_CPM_VERSION "${DESCRIBE_NAME}")
 
 project(
   CPM.cmake

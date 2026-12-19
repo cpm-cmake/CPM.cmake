@@ -20,7 +20,7 @@ execute_process(
 
 assert_equal(${ret} "0")
 
-if(NOT "${cmake_stderr}" MATCHES "CPM:.*Dependency.*overridden by CMake variable")
+if(NOT cmake_stderr MATCHES [[CPM:.*Dependency.*overridden by CMake variable]])
   message(
     FATAL_ERROR "Expected CPM CMake variable override warning not found in output:\n${cmake_stderr}"
   )
