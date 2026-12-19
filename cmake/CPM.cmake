@@ -1277,43 +1277,40 @@ endfunction()
 
 # guesses the package version from a git tag
 function(cpm_get_version_from_git_tag GIT_TAG RESULT)
-  string(LENGTH ${GIT_TAG} length)
-  if(length EQUAL 40)
-    # GIT_TAG is probably a git hash
+  string(LENGTH "${GIT_TAG}" length)
+  if((length EQUAL 40 OR length EQUAL 64) AND GIT_TAG MATCHES [[^[a-fA-F0-9]+$]])
+    # Use version 0 for a full Git object ID.
     set(${RESULT}
         0
         PARENT_SCOPE
     )
-  else()
-    string(REGEX MATCH [[v?([0-9.]*).*]] _ ${GIT_TAG})
+  elseif(GIT_TAG MATCHES [[^v?([0-9]+(\.[0-9]+)*)([+-].*)?$]])
     set(${RESULT}
         ${CMAKE_MATCH_1}
         PARENT_SCOPE
     )
+  else()
+    unset(${RESULT} PARENT_SCOPE)
   endif()
 endfunction()
 
 # guesses if the git tag is a commit hash or an actual tag or a branch name.
 function(cpm_is_git_tag_commit_hash GIT_TAG RESULT)
   string(LENGTH "${GIT_TAG}" length)
-  # full hash has 40 characters, and short hash has at least 7 characters.
-  if(length LESS 7 OR length GREATER 40)
+  # Allow Git object IDs and abbreviations of at least seven characters.
+  if(length GREATER_EQUAL 7
+     AND length LESS_EQUAL 64
+     AND GIT_TAG MATCHES [[^[a-fA-F0-9]+$]]
+  )
+    set(${RESULT}
+        1
+        PARENT_SCOPE
+    )
+  else()
     set(${RESULT}
         0
         PARENT_SCOPE
     )
-  else()
-    if(${GIT_TAG} MATCHES [[^[a-fA-F0-9]+$]])
-      set(${RESULT}
-          1
-          PARENT_SCOPE
-      )
-    else()
-      set(${RESULT}
-          0
-          PARENT_SCOPE
-      )
-    endif()
   endif()
 endfunction()
 
