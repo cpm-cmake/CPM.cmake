@@ -11,7 +11,7 @@ option(ENABLE_TEST_COVERAGE "Enable test coverage" OFF)
 include(@CPM_PATH@/CPM.cmake)
 
 CPMAddPackage(
-  NAME Dependency
+  NAME My-Dependency
   OPTIONS
     "DEFINE_ALTERNATIVE_FUNCTION YES"
     "LIST_ARGUMENT       a\\\\;b\\\\;c"
@@ -25,8 +25,7 @@ alternative_dependency_function()
 
 include(@CPM_PATH@/testing.cmake)
 
-ASSERT_TRUTHY(Dependency_ADDED)
-ASSERT_DEFINED(Dependency_SOURCE_DIR)
-ASSERT_DEFINED(Dependency_BINARY_DIR)
-ASSERT_EQUAL("${CPM_LAST_PACKAGE_NAME}" "Dependency")
-
+ASSERT_TRUTHY(My-Dependency_ADDED)
+ASSERT_DEFINED(My-Dependency_SOURCE_DIR)
+ASSERT_DEFINED(My-Dependency_BINARY_DIR)
+ASSERT_EQUAL("${CPM_LAST_PACKAGE_NAME}" "My-Dependency")

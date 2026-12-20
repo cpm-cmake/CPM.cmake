@@ -260,7 +260,7 @@ For example, to use the local version of the dependency `Dep` at the path `/path
 cmake -Bbuild -DCPM_Dep_SOURCE=/path/to/dep
 ```
 
-Environment-based local package overrides are also available via `CPM_<dependency name>_SOURCE`.
+Environment-based local package overrides are also available via `CPM_<dependency name>_SOURCE`. The dependency name must have any dashes replaced with underscores.
 For example:
 
 ```bash
