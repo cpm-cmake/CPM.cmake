@@ -28,29 +28,28 @@ if(asio_ADDED)
   if(WIN32)
     # macro see @ https://stackoverflow.com/a/40217291/1746503
     macro(get_win32_winnt version)
-      if(CMAKE_SYSTEM_VERSION)
-        set(ver ${CMAKE_SYSTEM_VERSION})
-        string(REGEX MATCH "^([0-9]+).([0-9])" ver ${ver})
-        string(REGEX MATCH "^([0-9]+)" verMajor ${ver})
-        # Check for Windows 10, b/c we'll need to convert to hex 'A'.
-        if("${verMajor}" MATCHES "10")
-          set(verMajor "A")
-          string(REGEX REPLACE "^([0-9]+)" ${verMajor} ver ${ver})
-        endif("${verMajor}" MATCHES "10")
-        # Remove all remaining '.' characters.
-        string(REPLACE "." "" ver ${ver})
-        # Prepend each digit with a zero.
-        string(REGEX REPLACE "([0-9A-Z])" "0\\1" ver ${ver})
-        set(${version} "0x${ver}")
+      # Convert a decimal value into a 2 digit upper case hex value with leading zero
+      macro(make_hex2 in out)
+        math(EXPR ${out} ${in} OUTPUT_FORMAT HEXADECIMAL)
+        # Convert math() hex output from 0xa to 0A
+        string(SUBSTRING ${${out}} 2 -1 ${out})
+        string(TOUPPER ${${out}} ${out})
+        if(${in} LESS 16)
+          string(PREPEND ${out} 0)
+        endif()
+      endmacro()
+      if(CMAKE_SYSTEM_VERSION MATCHES [[^(([0-9]+)\.([0-9]+))(\.[0-9]+)*]])
+        make_hex2(${CMAKE_MATCH_2} verMajor)
+        make_hex2(${CMAKE_MATCH_3} verMinor)
+        set(${version} 0x${verMajor}${verMinor})
       endif()
     endmacro()
 
     if(NOT DEFINED _WIN32_WINNT)
-      get_win32_winnt(ver)
-      set(_WIN32_WINNT ${ver})
+      get_win32_winnt(_WIN32_WINNT)
     endif()
 
-    message(STATUS "Set _WIN32_WINNET=${_WIN32_WINNT}")
+    message(STATUS "Set _WIN32_WINNT=${_WIN32_WINNT}")
 
     target_compile_definitions(asio INTERFACE _WIN32_WINNT=${_WIN32_WINNT} WIN32_LEAN_AND_MEAN)
   endif()

@@ -192,7 +192,7 @@ include(FetchContent)
 
 # Try to infer package name from git repository uri (path or url)
 function(cpm_package_name_from_git_uri URI RESULT)
-  if("${URI}" MATCHES "([^/:]+)/?.git/?$")
+  if(URI MATCHES [[([^/:]+)/?\.git/?$]])
     set(${RESULT}
         ${CMAKE_MATCH_1}
         PARENT_SCOPE
@@ -259,12 +259,12 @@ endfunction()
 # Try to infer package name and version from a url
 function(cpm_package_name_and_ver_from_url url outName outVer)
   if(url MATCHES
-     "[/\\?]([a-zA-Z0-9_\\.-]+)\\.(tar|tar\\.gz|tar\\.bz2|tar\\.xz|tar\\.zst|zip|ZIP)(\\?|/|$)"
+     [[[/\?]([a-zA-Z0-9_.-]+)\.(tar|tar\.gz|tar\.bz2|tar\.xz|tar\.zst|zip|ZIP)([/?]|$)]]
   )
     # We matched an archive
     set(filename "${CMAKE_MATCH_1}")
 
-    if(filename MATCHES "([a-zA-Z0-9_\\.-]+)[_-]v?(([0-9]+\\.)*[0-9]+[a-zA-Z0-9]*)")
+    if(filename MATCHES [[([a-zA-Z0-9_.-]+)[_-]v?(([0-9]+\.)*[0-9]+[a-zA-Z0-9]*)]])
       # We matched <name>-<version> (ie foo-1.2.3)
       set(${outName}
           "${CMAKE_MATCH_1}"
@@ -274,7 +274,7 @@ function(cpm_package_name_and_ver_from_url url outName outVer)
           "${CMAKE_MATCH_2}"
           PARENT_SCOPE
       )
-    elseif(filename MATCHES "(([0-9]+\\.)+[0-9]+[a-zA-Z0-9]*)")
+    elseif(filename MATCHES [[(([0-9]+\.)+[0-9]+[a-zA-Z0-9]*)]])
       # We couldn't find a name, but we found a version
       #
       # In many cases (which we don't handle here) the url would look something like
@@ -414,7 +414,7 @@ endfunction()
 # to: GITHUB_REPOSITORY;foo/bar;VERSION;1.2.3
 function(cpm_parse_add_package_single_arg arg outArgs)
   # Look for a scheme
-  if("${arg}" MATCHES "^([a-zA-Z]+):(.+)$")
+  if(arg MATCHES [[^([a-zA-Z]+):(.+)$]])
     string(TOLOWER "${CMAKE_MATCH_1}" scheme)
     set(uri "${CMAKE_MATCH_2}")
 
@@ -430,7 +430,7 @@ function(cpm_parse_add_package_single_arg arg outArgs)
       set(packageType "git")
       # A CPM-specific scheme was not found. Looks like this is a generic URL so try to determine
       # type
-    elseif(arg MATCHES ".git/?(@|#|$)")
+    elseif(arg MATCHES [[\.git/?(@|#|$)]])
       set(out "GIT_REPOSITORY;${arg}")
       set(packageType "git")
     else()
@@ -443,7 +443,7 @@ function(cpm_parse_add_package_single_arg arg outArgs)
       # done by multi-arg
     endif()
   else()
-    if(arg MATCHES ".git/?(@|#|$)")
+    if(arg MATCHES [[\.git/?(@|#|$)]])
       set(out "GIT_REPOSITORY;${arg}")
       set(packageType "git")
     else()
@@ -454,15 +454,15 @@ function(cpm_parse_add_package_single_arg arg outArgs)
 
   # For all packages we interpret @... as version. Only replace the last occurrence. Thus URIs
   # containing '@' can be used
-  string(REGEX REPLACE "@([^@]+)$" ";VERSION;\\1" out "${out}")
+  string(REGEX REPLACE [[@([^@]+)$]] [[;VERSION;\1]] out "${out}")
 
   # Parse the rest according to package type
   if(packageType STREQUAL "git")
     # For git repos we interpret #... as a tag or branch or commit hash
-    string(REGEX REPLACE "#([^#]+)$" ";GIT_TAG;\\1" out "${out}")
+    string(REGEX REPLACE [[#([^#]+)$]] [[;GIT_TAG;\1]] out "${out}")
   elseif(packageType STREQUAL "archive")
     # For archives we interpret #... as a URL hash.
-    string(REGEX REPLACE "#([^#]+)$" ";URL_HASH;\\1" out "${out}")
+    string(REGEX REPLACE [[#([^#]+)$]] [[;URL_HASH;\1]] out "${out}")
     # We don't try to parse the version if it's not provided explicitly. cpm_get_version_from_url
     # should do this at a later point
   else()
@@ -1254,7 +1254,7 @@ endfunction()
 
 # splits a package option
 function(cpm_parse_option OPTION)
-  string(REGEX MATCH "^[^ ]+" OPTION_KEY "${OPTION}")
+  string(REGEX MATCH [[^[^ ]+]] OPTION_KEY "${OPTION}")
   string(LENGTH "${OPTION}" OPTION_LENGTH)
   string(LENGTH "${OPTION_KEY}" OPTION_KEY_LENGTH)
   if(OPTION_KEY_LENGTH STREQUAL OPTION_LENGTH)
@@ -1277,43 +1277,40 @@ endfunction()
 
 # guesses the package version from a git tag
 function(cpm_get_version_from_git_tag GIT_TAG RESULT)
-  string(LENGTH ${GIT_TAG} length)
-  if(length EQUAL 40)
-    # GIT_TAG is probably a git hash
+  string(LENGTH "${GIT_TAG}" length)
+  if((length EQUAL 40 OR length EQUAL 64) AND GIT_TAG MATCHES [[^[a-fA-F0-9]+$]])
+    # Use version 0 for a full Git object ID.
     set(${RESULT}
         0
         PARENT_SCOPE
     )
-  else()
-    string(REGEX MATCH "v?([0123456789.]*).*" _ ${GIT_TAG})
+  elseif(GIT_TAG MATCHES [[^v?([0-9]+(\.[0-9]+)*)([+-].*)?$]])
     set(${RESULT}
         ${CMAKE_MATCH_1}
         PARENT_SCOPE
     )
+  else()
+    unset(${RESULT} PARENT_SCOPE)
   endif()
 endfunction()
 
 # guesses if the git tag is a commit hash or an actual tag or a branch name.
 function(cpm_is_git_tag_commit_hash GIT_TAG RESULT)
   string(LENGTH "${GIT_TAG}" length)
-  # full hash has 40 characters, and short hash has at least 7 characters.
-  if(length LESS 7 OR length GREATER 40)
+  # Allow Git object IDs and abbreviations of at least seven characters.
+  if(length GREATER_EQUAL 7
+     AND length LESS_EQUAL 64
+     AND GIT_TAG MATCHES [[^[a-fA-F0-9]+$]]
+  )
+    set(${RESULT}
+        1
+        PARENT_SCOPE
+    )
+  else()
     set(${RESULT}
         0
         PARENT_SCOPE
     )
-  else()
-    if(${GIT_TAG} MATCHES "^[a-fA-F0-9]+$")
-      set(${RESULT}
-          1
-          PARENT_SCOPE
-      )
-    else()
-      set(${RESULT}
-          0
-          PARENT_SCOPE
-      )
-    endif()
   endif()
 endfunction()
 
